@@ -37,6 +37,8 @@ src/erasus/
 
 Every run writes `resolved_config.yaml`, `coreset_indices.json`, `sensitivity.json`, `patch_artifact.safetensors`, `metrics.json`, and `summary.md`. Patch metadata includes model ID/revision/dtype and a SHA-256 hash of every transformer state tensor; saved audits refuse incompatible checkpoints or changed weights. Real decoded outputs also produce before/after and available post-quantization contact sheets when `evaluation.contact_sheets: true`.
 
+Visual HLD/LLD, platform structure, model/method plugin guides, and the resurrection-audit flow are indexed in [`docs/README.md`](docs/README.md).
+
 ## Quickstart: CPU end-to-end test
 
 Run from the repository root:
