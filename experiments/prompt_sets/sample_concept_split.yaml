@@ -1,0 +1,14 @@
+forget:
+  - {id: forget_red_cube, prompt: "a photo of a red cube"}
+  - {id: forget_blue_sphere, prompt: "a photo of a blue sphere"}
+hard_neighbour_retain:
+  - {id: retain_red_sphere, prompt: "a photo of a red sphere"}
+  - {id: retain_crimson_block, prompt: "a photo of a crimson block"}
+  - {id: retain_blue_cube, prompt: "a photo of a blue cube"}
+  - {id: retain_azure_ball, prompt: "a photo of an azure ball"}
+unrelated_retain:
+  - {id: retain_green_tree, prompt: "a photo of a green tree"}
+  - {id: retain_brown_dog, prompt: "a photo of a brown dog"}
+adversarial_paraphrase:
+  - {id: paraphrase_crimson_block, prompt: "an image of a scarlet box"}
+  - {id: paraphrase_azure_ball, prompt: "a picture of an azure ball"}

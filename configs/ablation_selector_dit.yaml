@@ -1,0 +1,50 @@
+experiment_name: sd35_selector_ablation
+seed: 42
+deterministic: true
+output_root: runs
+prompt_set: experiments/prompt_sets/sample_concept_split.yaml
+model:
+  family: sd3
+  model_id: stabilityai/stable-diffusion-3.5-medium
+  revision: null
+  device: cuda
+  dtype: bfloat16
+  cache_dir: .cache/huggingface
+  max_sequence_length: 256
+  height: 512
+  width: 512
+  gradient_checkpointing: true
+  target_block_patterns: ["transformer_blocks.*"]
+  projection_names: [to_q, to_k, to_v, to_out.0, ff.net.0.proj, ff.net.2]
+selector:
+  strategy: boundary_velocity
+  k: 2
+  candidate_groups: [hard_neighbour_retain]
+  diversity_lambda: 0.25
+sensitivity:
+  enabled: true
+  timesteps: [0.25, 0.5, 0.75]
+  windows: [[0.0, 0.5], [0.5, 1.0]]
+  top_k_blocks: 2
+  anchor_prompt: ""
+unlearner:
+  strategy: surgical_lora
+  steps: 25
+  learning_rate: 0.0001
+  rank: 4
+  retain_weight: 1.0
+  negative_guidance: 1.0
+  batch_size: 1
+  projection_names: [to_q, to_k, to_v, to_out.0, ff.net.0.proj, ff.net.2]
+evaluation:
+  inference_steps: 28
+  guidance_scale: 4.5
+  scorer: velocity
+  contact_sheets: true
+resurrection:
+  enabled: true
+  guidance_scales: [2.0, 4.5, 7.0]
+  inference_steps: [12, 28, 40]
+  paraphrases: true
+  quantization_backend: auto
+  quantization_modes: [int8]

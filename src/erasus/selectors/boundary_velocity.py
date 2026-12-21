@@ -1,0 +1,118 @@
+"""Boundary-aware retain coreset selection in model velocity-field space."""
+
+from __future__ import annotations
+
+from typing import Dict, List, Sequence
+
+import torch
+
+from erasus.core.types import CoresetSelection, PromptItem, encoding_for
+from erasus.models.base import batched_samples
+from erasus.selectors.base import (
+    SelectorContext,
+    candidate_embeddings,
+    normalized_flat_velocity,
+    selected_payload,
+    validate_budget,
+)
+
+
+class BoundaryVelocitySelector:
+    """Select close forget/retain velocity neighbours with explicit diversity.
+
+    For every sigma, forget velocities form a normalized reference direction. A candidate's
+    boundary distance is its mean cosine distance from that reference. Greedy selection
+    minimizes ``boundary_distance - lambda * nearest_selected_embedding_distance`` so a
+    large lambda covers the boundary instead of collapsing onto duplicate prompts.
+    """
+
+    def select(
+        self,
+        candidates: Sequence[PromptItem],
+        k: int,
+        context: SelectorContext,
+        diversity_lambda: float = 0.0,
+    ) -> CoresetSelection:
+        """Compute actual model velocities and select a boundary-aware retain coreset."""
+        budget = validate_budget(candidates, k)
+        if diversity_lambda < 0:
+            raise ValueError("diversity_lambda must be non-negative")
+        boundary, per_timestep = self._boundary_distances(candidates, context)
+        embeddings = candidate_embeddings(candidates, context)
+        embedding_distances = (1.0 - embeddings @ embeddings.transpose(0, 1)).clamp_min(0.0)
+
+        first = int(torch.argmin(boundary).item())
+        indices = [first]
+        objective_scores = [float(boundary[first].item())]
+        nearest_diversity = embedding_distances[first].clone()
+        while len(indices) < budget:
+            objective = boundary - diversity_lambda * nearest_diversity
+            objective[indices] = float("inf")
+            next_index = int(torch.argmin(objective).item())
+            indices.append(next_index)
+            objective_scores.append(float(objective[next_index].item()))
+            nearest_diversity = torch.minimum(nearest_diversity, embedding_distances[next_index])
+
+        index_list, prompt_ids, scores = selected_payload(candidates, indices, objective_scores)
+        return CoresetSelection(
+            indices=index_list,
+            prompt_ids=prompt_ids,
+            scores=scores,
+            metadata={
+                "strategy": "boundary_velocity",
+                "metric": "mean_cosine_distance_to_forget_velocity",
+                "diversity_lambda": float(diversity_lambda),
+                "timesteps": [float(sigma) for sigma in context.timesteps],
+                "boundary_distances": {
+                    item.id: float(boundary[index].item()) for index, item in enumerate(candidates)
+                },
+                "per_timestep": per_timestep,
+                "selection_objective": "boundary_distance-lambda*embedding_diversity",
+            },
+        )
+
+    def _boundary_distances(
+        self, candidates: Sequence[PromptItem], context: SelectorContext
+    ) -> tuple[torch.Tensor, Dict[str, List[float]]]:
+        """Return mean and per-sigma candidate distances from forget velocity references."""
+        if not context.timesteps:
+            raise ValueError("Boundary velocity selection requires at least one sigma")
+        forget_ids = list(context.forget_ids)
+        forget_sample = batched_samples(dict(context.samples), forget_ids)
+        forget_encoding = encoding_for(context.encodings, forget_ids)
+        candidate_distances: List[torch.Tensor] = []
+        per_timestep: Dict[str, List[float]] = {item.id: [] for item in candidates}
+
+        with torch.no_grad():
+            for sigma_value in context.timesteps:
+                forget_sigma = torch.full(
+                    (forget_sample.x_0.shape[0],), float(sigma_value), dtype=torch.float32
+                )
+                forget_state = context.adapter.flow_state(forget_sample, forget_sigma)
+                forget_velocity = context.adapter.predict_velocity(
+                    forget_state,
+                    forget_sigma.to(forget_state.device),
+                    forget_encoding,
+                )
+                forget_fields = normalized_flat_velocity(forget_velocity)
+                reference = torch.nn.functional.normalize(
+                    forget_fields.mean(dim=0, keepdim=True), dim=-1
+                )
+
+                sigma_distances: List[torch.Tensor] = []
+                for item in candidates:
+                    sample = context.samples[item.id]
+                    sigma = torch.full(
+                        (sample.x_0.shape[0],), float(sigma_value), dtype=torch.float32
+                    )
+                    state = context.adapter.flow_state(sample, sigma)
+                    velocity = context.adapter.predict_velocity(
+                        state, sigma.to(state.device), context.encodings[item.id]
+                    )
+                    field = normalized_flat_velocity(velocity)
+                    distance = (1.0 - (field @ reference.transpose(0, 1)).squeeze(1)).mean()
+                    sigma_distances.append(distance.detach().cpu())
+                    per_timestep[item.id].append(float(distance.item()))
+                candidate_distances.append(torch.stack(sigma_distances))
+
+        return torch.stack(candidate_distances).mean(dim=0), per_timestep

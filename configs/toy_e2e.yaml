@@ -1,0 +1,47 @@
+experiment_name: toy_e2e
+seed: 42
+deterministic: true
+output_root: runs
+prompt_set: experiments/prompt_sets/sample_concept_split.yaml
+model:
+  family: toy
+  device: cpu
+  dtype: float32
+  latent_shape: [4, 4]
+  hidden_dim: 16
+  prompt_dim: 8
+  num_blocks: 2
+  num_heads: 2
+  projection_names: [attn.out_proj, ffn.0, ffn.2]
+selector:
+  strategy: boundary_velocity
+  k: 2
+  candidate_groups: [hard_neighbour_retain]
+  diversity_lambda: 0.25
+sensitivity:
+  enabled: true
+  timesteps: [0.25, 0.75]
+  windows: [[0.0, 0.5], [0.5, 1.0]]
+  top_k_blocks: 1
+  anchor_prompt: ""
+unlearner:
+  strategy: surgical_lora
+  steps: 2
+  learning_rate: 0.001
+  rank: 2
+  retain_weight: 1.0
+  negative_guidance: 1.0
+  batch_size: 1
+  projection_names: [attn.out_proj, ffn.0, ffn.2]
+evaluation:
+  inference_steps: 2
+  guidance_scale: 1.0
+  scorer: velocity
+  contact_sheets: true
+resurrection:
+  enabled: true
+  guidance_scales: [1.0, 2.0]
+  inference_steps: [2, 3]
+  paraphrases: true
+  quantization_backend: torchao
+  quantization_modes: [int8]

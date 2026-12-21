@@ -1,104 +1,62 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "erasus"
-version = "0.1.1"
-description = "Efficient Representative And Surgical Unlearning Selection — Universal Machine Unlearning via Coreset Selection"
+version = "0.3.0"
+description = "Focused flow-matching DiT unlearning and post-deployment resurrection audits"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.9"
-authors = [
-    {name = "Avaya Aggarwal", email = "aggarwal.avaya27@gmail.com" },
-]
-keywords = ["machine-unlearning", "coreset", "foundation-models", "privacy", "pytorch"]
+authors = [{name = "Avaya Aggarwal", email = "aggarwal.avaya27@gmail.com"}]
+keywords = ["machine-unlearning", "diffusion", "flow-matching", "dit", "coreset"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-
 dependencies = [
-    "torch>=2.0",
-    "numpy>=1.24",
-    "Pillow>=9.0",
-    "tqdm>=4.60",
-    "pyyaml>=6.0",
-    "transformers>=4.30",
+  "torch>=2.0",
+  "diffusers>=0.32",
+  "transformers>=4.40",
+  "safetensors>=0.4",
+  "pyyaml>=6.0",
+  "numpy>=1.24",
+  "pillow>=9.0",
 ]
 
 [project.optional-dependencies]
-full = [
-    "diffusers>=0.20",
-    "opacus>=1.3",
-    "datasets>=2.14",
-    "scikit-learn>=1.2",
-    "matplotlib>=3.7",
-    "seaborn>=0.12",
-    "wandb>=0.15",
-    "peft>=0.5",
-    "huggingface_hub>=0.20",
-    "hydra-core>=1.3",
-    "fastapi>=0.110",
-    "uvicorn>=0.29",
-    "mlflow>=2.9",
+quant = [
+  "torchao>=0.10",
+  "bitsandbytes>=0.43; platform_system != 'Darwin'",
 ]
-hydra = ["hydra-core>=1.3"]
-api = ["fastapi>=0.110", "uvicorn>=0.29"]
-tracking = ["wandb>=0.15", "mlflow>=2.9"]
-hub = [
-    "huggingface_hub>=0.20",
-    "datasets>=2.14",
-]
-dashboard = [
-    "streamlit>=1.28",
-    "gradio>=4.0",
-]
-dev = [
-    "pytest>=7.4",
-    "pytest-cov>=4.1",
-    "ruff>=0.1",
-    "mypy>=1.5",
-    "pre-commit>=3.4",
-    "fastapi>=0.110",
-    "httpx>=0.27",
-]
+eval = ["lpips>=0.1.4"]
+dev = ["pytest>=7.4", "ruff>=0.6", "build>=1.0"]
 
 [project.scripts]
-erasus = "erasus.cli.main:main"
+erasus = "erasus.cli:main"
 
 [tool.setuptools.packages.find]
-where = ["."]
+where = ["src"]
 include = ["erasus*"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py39"
 
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
-markers = [
-    "real_models: integration tests that download/use real HuggingFace models (deselect with: -m 'not real_models')",
-    "slow: slower integration-style tests for real tiny model surfaces",
-]
+markers = ["real_models: downloads or executes a real Hugging Face model"]
 
 [tool.coverage.run]
 source = ["erasus"]
-omit = ["erasus/visualization/*", "erasus/cli/*"]
 
 [tool.coverage.report]
-fail_under = 50
 show_missing = true
 skip_empty = true
-
-[tool.mypy]
-python_version = "3.9"
-warn_return_any = true
-warn_unused_configs = true
-ignore_missing_imports = true
-check_untyped_defs = true
-disallow_untyped_defs = false

@@ -1,408 +1,104 @@
-<p align="center">
-  <h1 align="center">Erasus</h1>
-  <p align="center">
-    <strong>Efficient Representative And Surgical Unlearning Selection</strong><br>
-    Universal machine unlearning via coreset selection
-  </p>
-  <p align="center">
-    <a href="https://github.com/OnePunchMonk/erasus/actions/workflows/ci.yml"><img src="https://github.com/OnePunchMonk/erasus/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-    <a href="https://erasus.readthedocs.io/en/latest/"><img src="https://readthedocs.org/projects/erasus/badge/?version=latest" alt="Documentation"></a>
-    <a href="#installation"><img src="https://img.shields.io/badge/python-3.9+-blue.svg" alt="Python 3.9+"></a>
-    <a href="#installation"><img src="https://img.shields.io/badge/pytorch-2.0+-ee4c2c.svg" alt="PyTorch 2.0+"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
-  </p>
-</p>
+# Erasus
 
----
+Erasus is a focused research library for concept unlearning in **flow-matching Diffusion Transformers (DiTs/MMDiTs)**. It combines boundary-aware retain coresets, block/timestep-scoped mergeable patches, and post-deployment **concept-resurrection audits** for quantization, guidance, sampler-step, and paraphrase changes.
 
-## The problem
+## Thesis
 
-Unlearning 500 samples from a 50B-parameter model shouldn't require touching all 500.
+Legacy UNet erasure methods do not directly transfer to joint-attention MMDiTs or rectified-flow velocity objectives. Erasus therefore tests three specific ideas:
 
-Naive machine unlearning applies expensive operations (gradient ascent, Fisher forgetting, knowledge distillation) to every sample in the forget set. At scale, this costs nearly as much as retraining from scratch -- the very thing unlearning is supposed to avoid.
+1. **Boundary-aware retain coresets:** select hard neighbours using actual forget/retain velocity divergence plus an explicit embedding-diversity term, rather than relying only on random retention.
+2. **Surgical scoping:** profile forget-suppression gradient influence by transformer block and sigma window, then train only configured low-rank projections.
+3. **Deployment robustness:** measure whether concept separation returns after real deployment transforms instead of assuming that one erased checkpoint stays erased.
 
-## The insight
+The canonical trajectory convention is `x_0 = noise`, `x_1 = clean`, `sigma = 0` for clean data, and `sigma = 1` for noise:
 
-Most samples in a forget set are redundant. They contribute nothing beyond what a handful of boundary and high-influence points already capture. This is the same compression principle behind SVMs (the decision boundary is defined by support vectors, not all training points) and dataset distillation (1000 images can be approximated by a few dozen synthetic ones).
-
-**Erasus finds the support vectors of forgetting.** Coreset selection identifies the minimal subset of forget samples that define what the model actually memorized about that data. You run the expensive unlearning machinery on 5--10% of the samples and approximate what full unlearning would have done -- with bounded utility loss on retained knowledge.
-
-```python
-from erasus import ErasusUnlearner
-
-unlearner = ErasusUnlearner(model, strategy="gradient_ascent", selector="influence")
-result = unlearner.fit(forget_data=forget_loader, retain_data=retain_loader, epochs=5)
-# Coreset selection automatically reduces the forget set to the most influential samples
+```text
+x_sigma = (1 - sigma) * x_1 + sigma * x_0
+velocity target = dx/dsigma = x_0 - x_1
 ```
 
-## Why this matters
+The toy adapter implements this equation directly. The Diffusers adapter uses the wrapped flow scheduler's `scale_noise` and timestep/sigma metadata; it does not use DDPM beta or epsilon-prediction equations.
 
-| Approach | Forget set processed | Cost vs. retraining |
-|----------|---------------------|---------------------|
-| Full retraining | N/A (retrain on retain set) | 1.0x |
-| Naive unlearning | 100% of forget set | ~0.3--0.8x |
-| **Coreset unlearning** | **5--10% of forget set** | **~0.02--0.08x** |
+## Architecture
 
-The coreset approach doesn't just save compute -- it often produces *better* forgetting quality because it focuses the unlearning signal on the samples that matter most, avoiding noise from redundant points.
-
----
-
-## How it works
-
+```text
+src/erasus/
+├── cli.py                     # erasus run / audit / compare
+├── runner.py                  # Reproducible experiment and ablation harness
+├── core/                      # Strict configs, shared types, seeds and fixed x_0
+├── models/
+│   ├── base.py                # FlowDiTAdapter protocol and flow equations
+│   ├── diffusers_flow.py      # Config-driven FLUX / SD3 adapter + embedding cache
+│   └── toy_dit.py             # Explicit-attention two-block CPU DiT
+├── selectors/                 # random, clip_diverse, boundary_velocity, sensitivity
+├── unlearners/                # surgical_lora, flow_esd, closed_form, patch artifacts
+└── eval/                      # erasure, retention, resurrection, reports
 ```
-Forget data + Retain data  -->  Coreset selection  -->  Targeted unlearning  -->  Evaluation & certification
-                               (24 selectors)          (41 strategies)          (25+ metrics)
-```
 
-1. **Select** the minimal representative subset (coreset) from the forget set using influence functions, gradient geometry, or learning-based methods
-2. **Unlearn** by applying a strategy (gradient ascent, Fisher forgetting, SCRUB, NPO, etc.) to the coreset only
-3. **Verify** via membership inference attacks, accuracy checks, and certified removal bounds
+Every run writes `resolved_config.yaml`, `coreset_indices.json`, `sensitivity.json`, `patch_artifact.safetensors`, `metrics.json`, and `summary.md`. Patch metadata includes model ID/revision/dtype and a SHA-256 hash of every transformer state tensor; saved audits refuse incompatible checkpoints or changed weights. Real decoded outputs also produce before/after and available post-quantization contact sheets when `evaluation.contact_sheets: true`.
 
-This works across **LLMs**, **VLMs**, **Diffusion**, **Audio**, and **Video** models through a single API.
+## Quickstart: CPU end-to-end test
 
----
-
-## Results
-
-### Coreset ablation: utility preservation vs. coreset fraction
-
-The core empirical result — small coresets (5–10%) preserve nearly all model utility while achieving full forgetting:
-
-<p align="center">
-  <img src="benchmarks/tofu/results/coreset_ablation_gpu.png" alt="Coreset Ablation: Utility Preservation" width="800">
-</p>
-
-> **Key finding:** Influence-based coreset selection maintains retain accuracy within 1% of the base model at coreset fractions ≤ 30%, while all selectors achieve forget accuracy ≈ 0 at every fraction. Using 5–10% of the forget set approximates full-set unlearning with 10–20× less compute.
-
-### Benchmark leaderboards
-
-All 29 strategies benchmarked head-to-head on three standard protocols:
-
-| Benchmark | Best Method | Forget Acc ↓ | Retain Acc ↑ | Full Results |
-|-----------|------------|:------------:|:------------:|:------------:|
-| **TOFU** | knowledge_distillation | 0.0300 | 0.1913 | [Leaderboard](benchmarks/tofu/TOFU_LEADERBOARD.md) |
-| **MUSE** | safe_latents | 0.0156 | 0.2109 | [Leaderboard](benchmarks/muse/MUSE_LEADERBOARD.md) |
-| **WMDP (Bio)** | attention_unlearning | 0.1250 | 0.3984 | [Leaderboard](benchmarks/wmdp/WMDP_LEADERBOARD_BIO.md) |
-| **WMDP (Cyber)** | — | — | — | [Leaderboard](benchmarks/wmdp/WMDP_LEADERBOARD_CYBER.md) |
-
-See [`benchmarks/`](benchmarks/) for coreset comparison, tradeoff curves, and multimodal results.
-
----
-
-## Installation
+Run from the repository root:
 
 ```bash
-pip install -e ".[dev]"          # editable install with dev tools
-pip install -e ".[full]"         # all optional deps (diffusers, wandb, peft, etc.)
+python3 -m pip install -e '.[dev]'
+pytest -q
+ruff check .
+erasus run --config configs/toy_e2e.yaml
 ```
 
-## Quick start
+The toy configuration executes sensitivity profiling, all major pipeline stages, surgical LoRA training, merge/unmerge, resurrection sweeps, and report serialization without downloading a checkpoint. The test suite also exercises all three selectors and the CLI.
 
-### High-level API
+## Real single-variable selector ablation + resurrection audit
 
-```python
-from erasus import ErasusUnlearner
-
-unlearner = ErasusUnlearner(
-    model=model,
-    strategy="gradient_ascent",   # or "auto" for automatic selection
-    selector="influence",
-    precision="bf16-mixed",       # mixed precision support
-)
-result = unlearner.fit(
-    forget_data=forget_loader,
-    retain_data=retain_loader,
-    epochs=5,
-    gradient_checkpointing=True,  # enable for large models
-)
-```
-
-### Composable primitives (Fabric-style)
-
-For users who want their own training loop:
-
-```python
-from erasus.fabric import select_coreset, apply_gradient_ascent, compute_forgetting_quality
-
-indices = select_coreset("influence", model, forget_loader, k=100)
-apply_gradient_ascent(model, forget_loader, lr=1e-4, epochs=3)
-quality = compute_forgetting_quality(model, forget_loader)
-```
-
-### Custom unlearning logic
-
-```python
-from erasus import UnlearningModule, UnlearningTrainer
-
-class MyModule(UnlearningModule):
-    def __init__(self, model, lr=1e-3):
-        super().__init__(model)
-        self.save_hyperparameters(ignore=["model"])
-
-    def forget_step(self, batch, batch_idx):
-        loss = -F.cross_entropy(self.model(batch[0]), batch[1])
-        self.log("forget_loss", loss)
-        return loss
-
-    def retain_step(self, batch, batch_idx):
-        return F.cross_entropy(self.model(batch[0]), batch[1])
-
-trainer = UnlearningTrainer(epochs=10, validate_every=2, early_stopping_patience=3)
-result = trainer.fit(MyModule(model), forget_loader, retain_loader)
-```
-
-### Strategy pipeline (chaining)
-
-```python
-from erasus import StrategyPipeline, ErasusUnlearner
-
-pipeline = StrategyPipeline([
-    ("gradient_ascent", {"epochs": 3, "lr": 1e-3}),
-    ("fisher_forgetting", {"epochs": 2, "lr": 1e-4}),
-])
-unlearner = ErasusUnlearner(model, strategy=pipeline)
-```
-
-### Incremental unlearning
-
-```python
-from erasus.data.datasets.unlearning import UnlearningDataset
-from erasus.unlearners.continual_unlearner import ContinualUnlearner
-
-ds = UnlearningDataset(base_dataset, forget_indices=[0, 5, 12])
-unlearner = ContinualUnlearner(model, strategy="gradient_ascent")
-result = unlearner.incremental_fit(ds)
-
-# Later, new deletion requests arrive:
-ds.mark_forget([42, 88])
-result = unlearner.incremental_fit(ds, previous_result=result)
-```
-
-### Benchmarking with protocols
-
-```python
-from erasus.evaluation import UnlearningBenchmark
-
-benchmark = UnlearningBenchmark(
-    protocol="tofu",              # or "muse", "wmdp", "general"
-    include_privacy=True,         # adds epsilon-delta verification
-    n_runs=5,
-)
-report = benchmark.evaluate(model, forget_loader, retain_loader, gold_model=retrained)
-print(report.verdict)    # PASS / PARTIAL / FAIL
-report.save("results.json")
-```
-
-### CLI
+The supplied real config uses `stabilityai/stable-diffusion-3.5-medium`; model ID, revision, dtype, device, block patterns, and projection names are all config-driven. Authenticate with Hugging Face and accept the model license first if required.
 
 ```bash
-erasus unlearn --config config.yaml --coreset-from influence --coreset-k 100
-erasus benchmark --protocol tofu --gold-model retrained.pt --n-runs 5
-erasus evaluate --protocol general --include-privacy
+python3 -m pip install -e '.[dev,quant]'
+erasus run --config configs/ablation_selector_dit.yaml \
+  --ablate-selectors random,clip_diverse,boundary_velocity
 ```
 
----
+This varies only `selector.strategy` and the run label. Backbone, prompt file, seed, initial noises, reference trajectories, sensitivity settings, unlearner, sampler, scorer, and resurrection settings remain constant. It writes a manifest and `selector_ablation_comparison.{json,md}` under `runs/`; CFG, step-count, paraphrase, and quantization deltas stay in separate columns rather than being averaged into an arbitrary composite.
 
-## Theoretical foundation
-
-Erasus provides formal guarantees through two mechanisms:
-
-### PAC-learning utility bounds
-
-If you select the top-*k*% of samples by influence score, the utility loss on retained data is bounded:
-
-```
-utility_drop ≤ (k/n) * ε_gen + sqrt(2(k/n) * log(1/δ))
-```
-
-where `ε_gen` is the VC-dimension generalization bound and `δ` is the confidence parameter. This means coreset selection doesn't just work empirically -- there's a provable relationship between coreset size and retained model quality.
-
-```python
-from erasus.evaluation import UnlearningBenchmark
-
-bounds = TheoreticalBounds.pac_utility_bound(
-    n_total=50000, n_forget=500, n_retain=49500, delta=0.05, model=model
-)
-print(f"Utility drop bound: {bounds['pac_utility_drop_bound']:.4f}")
-print(f"Confidence: {bounds['confidence']:.0%}")
-```
-
-### Certified removal verification
-
-(epsilon, delta)-certified removal verification ensures the unlearned model is statistically indistinguishable from a model retrained from scratch:
-
-```python
-from erasus.certification import CertifiedRemovalVerifier
-
-verifier = CertifiedRemovalVerifier(epsilon=1.0, delta=1e-5)
-result = verifier.verify(unlearned_model, retrained_model, n_total=10000, n_forget=500)
-```
-
----
-
-## Reproducing the core result
-
-The central empirical claim -- that small coresets approximate full-set unlearning -- can be validated with the included benchmark scripts:
+To audit a saved patch again without retraining:
 
 ```bash
-# Coreset fraction ablation: sweeps 1%-100% and compares forgetting quality vs retained accuracy
-python benchmarks/tofu/run_coreset_ablation.py
-
-# Generate tradeoff curves across selector types
-python benchmarks/tofu/run_tradeoff_curves.py
-
-# Compare all coreset selectors head-to-head
-python benchmarks/tofu/run_coreset_comparison.py
+erasus audit --patch runs/<run_dir>/patch_artifact.safetensors
 ```
 
-See [`benchmarks/tofu/`](benchmarks/tofu/) for details and pre-generated results.
+The audit command reads `resolved_config.yaml` beside the patch by default and verifies the patch's transformer weight hash before merging. Set `resurrection.quantization_backend` to `torchao`, `bitsandbytes`, or `auto`, and configure `fp8`, `int8`, or `int4` modes in YAML. Guidance scales must be `>=1` so direct velocity prediction and pipeline sampling share CFG semantics. `resurrection.paraphrases: false` explicitly skips that sweep. A missing or unsupported backend is reported as `SKIPPED` with its exact reason; it is never reported as a successful BF16 substitution. Bitsandbytes requires CUDA and does not provide the FP8 check. Quantization scope is the transformer only; VAE and text encoders remain unchanged.
 
----
+## Metrics and external scorers
 
-## Strategies (41)
+Default erasure/retention/resurrection metrics are **latent/velocity geometry surrogates**:
 
-| Category | Methods |
-|----------|---------|
-| Gradient | Gradient Ascent, SCRUB, Fisher Forgetting, Negative Gradient, WGA, Saliency |
-| Parameter | LoRA Unlearning, Sparse-Aware, Mask-Based, Neuron Pruning, Layer Freezing |
-| Data | Amnesiac, SISA, Certified Removal, Knowledge Distillation |
-| LLM-specific | SSD, NPO, SimNPO, AltPO, FLAT, RMU, UNDIAL, Delta, Token Masking, Embedding Alignment, Causal Tracing, Attention Surgery |
-| Diffusion | Concept Erasure, Noise Injection, U-Net Surgery, Timestep Masking, Safe Latents, Meta |
-| VLM | Contrastive, Attention, Vision-Text Split, Modality Decoupling |
-| Inference-time | DExperts, Activation Steering |
-| Meta | AutoStrategy (`"auto"`), StrategyPipeline, Ensemble |
+- Erasure compares patched versus original forget/anchor generation gaps.
+- Retention measures relative velocity drift separately on hard-neighbour and unrelated prompts.
+- Resurrection reports `patched_gap / original_gap` under the same transform and its delta from the default ratio. Positive delta means more concept separation recovered; there is no universal pass threshold.
 
-## Selectors (24)
+For image-level evaluation, configure `evaluation.scorer: clip` with `evaluation.scorer_model_id`, or use `evaluation.scorer: external` with `evaluation.scorer_factory: module:attribute`. The factory must return an object implementing `score(images, prompts)`. Optional structure comparison supports `evaluation.structure_hook: lpips` or a custom `module:attribute` hook. Missing optional dependencies produce explicit check statuses.
 
-| Category | Methods |
-|----------|---------|
-| Gradient-based | Influence, TracIn, Gradient Norm, GradMatch/CRAIG, EL2N, Representer |
-| Geometry-based | k-Center, Herding, GLISTER, Submodular, k-Means++, Farthest First |
-| Learning-based | Forgetting Events, Data Shapley, Valuation Network, Active Learning |
-| Ensemble | Voting, AutoSelector, Weighted Fusion |
+## Benchmark results
 
-## Models
+No real-model benchmark has been run for this refactor. Every cell below is intentionally unresolved:
 
-| Modality | Architectures | Unlearner |
-|----------|--------------|-----------|
-| Language | LLaMA, Mistral, GPT-2/J, BERT, T5 | `LLMUnlearner` |
-| Vision-Language | CLIP, LLaVA, BLIP-2 | `VLMUnlearner` |
-| Diffusion | Stable Diffusion 1.x/2.x/XL | `DiffusionUnlearner` |
-| Audio | Whisper, CLAP, Wav2Vec | `AudioUnlearner` |
-| Video | VideoMAE, VideoCLIP | `VideoUnlearner` |
-| Any | Auto-detect | `MultimodalUnlearner` |
+| Selector | Forget erasure | Hard-neighbour drift | Unrelated drift | CFG resurrection | Step-count resurrection | Paraphrase resurrection | INT8 resurrection |
+|---|---|---|---|---|---|---|---|
+| random | TBD — run ablation command | TBD | TBD | TBD | TBD | TBD | TBD |
+| clip_diverse | TBD — run ablation command | TBD | TBD | TBD | TBD | TBD | TBD |
+| boundary_velocity | TBD — run ablation command | TBD | TBD | TBD | TBD | TBD | TBD |
 
-```
-erasus/
-  core/           Base classes, registry, config, coreset, pipeline, trainer
-  strategies/     41 unlearning algorithms
-  selectors/      24 coreset selection methods
-  unlearners/     High-level orchestrators (LLM, VLM, Diffusion, Audio, Video, Federated, Continual)
-  metrics/        25+ evaluation metrics
-  evaluation/     Adversarial evaluation, benchmarks, verification suite
-  losses/         8 loss functions
-  fabric.py       Composable primitives for custom loops
-  privacy/        DP mechanisms, certificates
-  certification/  Formal removal verification, theoretical bounds
-  experiments/    Tracking (W&B, MLflow), HPO, ablation
-  visualization/  16 visualization modules
-  cli/            Command-line interface
-  utils/          Helpers, callbacks, memory management, distributed
-```
+## Constraints & limitations
 
-## Evaluation
+- **Real checkpoints are not yet validated.** Checkpoint-free tests cover the installed flow scheduler, FLUX packing contract, nested-block discovery, and cache behavior, but FLUX/SD3 encoding, transformer execution, scheduler shifting, and decoding still need a real-checkpoint smoke test before research use.
+- **Toy results are pipeline tests, not semantic evidence.** The small synthetic prompt split and geometry metrics do not prove visual concept removal, layout preservation, or object-count retention.
+- **Reference latents are self-generated by the original model** from fixed initial noise. They are controlled behavior references, not ground-truth image/latent datasets.
+- **No VRAM or speed claim is validated.** Cached CPU prompt embeddings, released text encoders, BF16 configuration, and gradient checkpointing are provided, but the real config has not been measured on a 24 GB GPU or Apple Silicon.
+- **Scheduler shift can differ between direct velocity profiling and pipeline generation.** Review `scheduler` metadata in each resolved config when interpreting sigma-window results.
+- **Quantization is backend/version dependent.** The audit uses a host-memory transformer deep copy for module restoration while preserving mixed tensor dtypes, which can require substantial RAM. Failures are marked `FAILED`; unavailable backends are `SKIPPED`.
+- **Prompt caches are provenance-keyed.** Disk embeddings vary by model/revision/family/dtype, prompt list, sequence length, and erasus/diffusers versions. Strict deterministic algorithms can reject unsupported operations; such errors are surfaced rather than silently disabling determinism.
+- **Closed-form edits and activation capture can be memory-intensive.** They are optional baselines, not the default scalable path.
 
-25+ metrics across forgetting quality, model utility, efficiency, and privacy:
-
-```python
-from erasus.metrics import MetricSuite
-results = MetricSuite(["accuracy", "mia"]).run(model, forget_loader, retain_loader)
-```
-
-## Performance features
-
-- **Mixed precision** -- `precision="bf16-mixed"` for 2x throughput
-- **Gradient checkpointing** -- `gradient_checkpointing=True` for large models
-- **Adaptive memory** -- auto batch-size tuning and chunked computation to prevent OOM
-- **In-place operations** -- optimised Fisher/gradient accumulation
-- **Composable callbacks** -- 11 hook points for custom behaviour injection
-
----
-
-## Project structure
-
-```
-erasus/
-  core/           Base classes, registry, config, coreset, pipeline, trainer
-  strategies/     41 unlearning algorithms
-  selectors/      24 coreset selection methods
-  unlearners/     High-level orchestrators (LLM, VLM, Diffusion, Audio, Video, Federated, Continual)
-  metrics/        25+ evaluation metrics
-  evaluation/     Adversarial evaluation, benchmarks, verification suite
-  losses/         8 loss functions
-  fabric.py       Composable primitives for custom loops
-  privacy/        DP mechanisms, certificates
-  certification/  Formal removal verification, theoretical bounds
-  experiments/    Tracking (W&B, MLflow), HPO, ablation
-  visualization/  16 visualization modules
-  cli/            Command-line interface
-  utils/          Helpers, callbacks, memory management, distributed
-```
-
-## Test status
-
-```
-465 tests passed  |  0 regressions  |  ~3s
-```
-
-```bash
-python3 -m pytest tests/ -v --tb=short
-```
-
----
-
-## Documentation
-
-📖 **[Full documentation on ReadTheDocs](https://erasus.readthedocs.io/en/latest/)** — Quick Start, Conceptual Guide, Strategy & Selector Selection Guides, API Reference, and tutorials.
-
----
-
-## Notebooks
-
-Interactive notebooks with one-click Colab access:
-
-| Notebook | Description | Colab |
-|----------|-------------|:-----:|
-| [Introduction](notebooks/01_introduction.ipynb) | Getting started with Erasus | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/notebooks/01_introduction.ipynb) |
-| [Coreset Analysis](notebooks/02_coreset_analysis.ipynb) | Coreset selection theory & practice | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/notebooks/02_coreset_analysis.ipynb) |
-| [CLIP Unlearning](notebooks/clip_unlearning_demo.ipynb) | VLM unlearning with CLIP | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/notebooks/clip_unlearning_demo.ipynb) |
-| [Copyright Removal](notebooks/copyright_removal_example.ipynb) | Copyright content removal example | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/notebooks/copyright_removal_example.ipynb) |
-| [Harry Potter GPT-2](notebooks/demo_remove_harry_potter_from_gpt2.ipynb) | Remove Harry Potter knowledge from GPT-2 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/notebooks/demo_remove_harry_potter_from_gpt2.ipynb) |
-| [NSFW Removal (SD)](notebooks/nsfw_removal_stable_diffusion.ipynb) | Remove NSFW concepts from Stable Diffusion | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/notebooks/nsfw_removal_stable_diffusion.ipynb) |
-| [Coreset Ablation (GPU)](benchmarks/tofu/coreset_ablation_gpu.ipynb) | GPU coreset ablation experiment | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/benchmarks/tofu/coreset_ablation_gpu.ipynb) |
-| [VLM Ablation (GPU)](benchmarks/tofu/vlm_coreset_ablation_gpu.ipynb) | VLM coreset ablation experiment | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OnePunchMonk/erasus/blob/main/benchmarks/tofu/vlm_coreset_ablation_gpu.ipynb) |
-
----
-
-## Contributing
-
-```bash
-git clone https://github.com/OnePunchMonk/erasus.git
-cd erasus && pip install -e ".[dev]"
-python -m pytest tests/ -v
-```
-
-## License
-
-MIT -- see [LICENSE](LICENSE).
-
-## Citation
-
-```bibtex
-@software{erasus2026,
-  title={Erasus: Universal Machine Unlearning via Coreset Selection},
-  author={Aggarwal, Avaya},
-  year={2026},
-  url={https://github.com/OnePunchMonk/erasus}
-}
-```
+See `MIGRATION_AUDIT.md` for what was deleted, which concepts were reimplemented, and why the old universal multimodal APIs were removed.

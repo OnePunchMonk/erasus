@@ -1,2 +1,0 @@
-[console_scripts]
-erasus = erasus.cli.main:main

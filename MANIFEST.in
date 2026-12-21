@@ -1,0 +1,5 @@
+include README.md
+include MIGRATION_AUDIT.md
+recursive-include configs *.yaml
+recursive-include experiments *.py *.yaml
+recursive-include tests *.py

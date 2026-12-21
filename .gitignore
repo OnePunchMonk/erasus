@@ -1,45 +1,26 @@
-# MCP config
-.mcp.json
-
-# Bytecode / caches
+# Bytecode and caches
 __pycache__/
 *.py[cod]
-*$py.class
-*.pyc
-.Python
-*.so
-
-# Virtual environments
-.venv/
-venv/
-env/
-ENV/
-
-# Distribution / build
-build/
-dist/
-*.egg-info/
-*.egg
-
-# Testing / coverage
 .pytest_cache/
+.ruff_cache/
 .coverage
 coverage.xml
 htmlcov/
-.tox/
-.nox/
 
-# IDE / editor
+# Environments and builds
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Experiment outputs and model caches
+runs/
+.cache/
+*.log
+
+# Editors and OS
 .idea/
 .vscode/
-*.swp
-*.swo
-*~
-
-# OS
 .DS_Store
 Thumbs.db
-
-# Project-specific
-*.log
-.cache/
