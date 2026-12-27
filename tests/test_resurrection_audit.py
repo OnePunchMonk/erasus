@@ -13,7 +13,7 @@ from erasus.eval.resurrection import (
     quantized_transformer,
 )
 from erasus.unlearners import SurgicalLoRA
-from tests.test_surgical_lora_merge import _context, _state
+from tests.test_surgical_lora_merge import _assert_state_equal, _context, _state
 
 
 def test_missing_quant_backend_is_explicitly_skipped(prepared, config_factory, monkeypatch) -> None:
@@ -110,3 +110,45 @@ def test_disabled_quantization_never_reports_bf16_success(prepared) -> None:
     with pytest.raises(QuantizationUnavailable, match="disabled"):
         with quantized_transformer(prepared.adapter, "none", "int8"):
             pass
+
+
+def test_quantization_check_divides_by_quantized_original_gap(
+    monkeypatch, prepared, config_factory
+) -> None:
+    config = config_factory()
+    artifact = SurgicalLoRA().unlearn(prepared.adapter, _context(prepared, config))
+    artifact.merge(prepared.adapter)
+    merged_state = _state(prepared.adapter)
+    monkeypatch.setattr(
+        "erasus.eval.resurrection._resolve_backend", lambda requested, mode: "torchao"
+    )
+
+    def fake_transform(module, mode: str) -> None:
+        with torch.no_grad():
+            for parameter in module.parameters():
+                parameter.add_(0.01)
+
+    monkeypatch.setattr("erasus.eval.resurrection._apply_torchao", fake_transform)
+    result = ResurrectionAuditor().audit(
+        prepared.adapter,
+        artifact,
+        prepared.samples,
+        prepared.encodings,
+        prepared.pool.forget,
+        prepared.pool.adversarial_paraphrase,
+        prepared.anchor_encoding,
+        config.resurrection,
+        config.evaluation.inference_steps,
+        config.evaluation.guidance_scale,
+    )
+    statuses = {check.name: check for check in result.checks}
+    quant = statuses["quantization_int8"]
+    assert quant.status == "COMPLETED"
+    for prompt in prepared.pool.forget:
+        row = quant.metrics["per_prompt"][prompt.id]
+        assert row["quantized_original_gap"] != pytest.approx(row["original_gap"])
+        expected = row["quantized_gap"] / (abs(row["quantized_original_gap"]) + 1e-12)
+        assert row["remaining_ratio"] == pytest.approx(expected)
+    assert artifact.merged
+    _assert_state_equal(prepared.adapter, merged_state)
+    artifact.unmerge(prepared.adapter)

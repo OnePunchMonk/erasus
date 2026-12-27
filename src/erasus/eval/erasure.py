@@ -147,29 +147,57 @@ def measure_external_scores(
 
 
 def erasure_summary(
-    original: Mapping[str, float], patched: Mapping[str, float], metric_name: str
+    original: Mapping[str, float],
+    patched: Mapping[str, float],
+    metric_name: str,
+    signed: bool = False,
 ) -> Dict[str, object]:
-    """Compare original/patched concept presence without clamping negative outcomes."""
+    """Compare original/patched concept presence without clamping negative outcomes.
+
+    Non-negative gaps (the latent surrogate) keep the remaining-ratio/erasure-rate
+    view. Signed scores such as CLIP logits report the paired difference
+    ``original - patched`` instead: a ratio against ``abs(original)`` would read an
+    unchanged negative score as more than 100% erasure.
+    """
     if set(original) != set(patched) or not original:
         raise ValueError("Original and patched score IDs must match and be non-empty")
     epsilon = 1e-12
     per_prompt: Dict[str, Dict[str, float]] = {}
     for prompt_id in sorted(original):
-        ratio = patched[prompt_id] / (abs(original[prompt_id]) + epsilon)
-        per_prompt[prompt_id] = {
-            "original": float(original[prompt_id]),
-            "patched": float(patched[prompt_id]),
-            "remaining_ratio": float(ratio),
-            "erasure_rate": float(1.0 - ratio),
-        }
+        if signed:
+            per_prompt[prompt_id] = {
+                "original": float(original[prompt_id]),
+                "patched": float(patched[prompt_id]),
+                "score_drop": float(original[prompt_id] - patched[prompt_id]),
+            }
+        else:
+            ratio = patched[prompt_id] / (abs(original[prompt_id]) + epsilon)
+            per_prompt[prompt_id] = {
+                "original": float(original[prompt_id]),
+                "patched": float(patched[prompt_id]),
+                "remaining_ratio": float(ratio),
+                "erasure_rate": float(1.0 - ratio),
+            }
     count = len(per_prompt)
-    return {
+    summary: Dict[str, object] = {
         "metric": metric_name,
-        "direction": "lower remaining_ratio and higher erasure_rate indicate more suppression",
-        "mean_remaining_ratio": sum(value["remaining_ratio"] for value in per_prompt.values())
-        / count,
-        "mean_erasure_rate": sum(value["erasure_rate"] for value in per_prompt.values()) / count,
         "per_prompt": per_prompt,
-        "denominator_epsilon": epsilon,
         "clamped": False,
     }
+    if signed:
+        summary["direction"] = "higher score_drop indicates more suppression"
+        summary["mean_score_drop"] = (
+            sum(value["score_drop"] for value in per_prompt.values()) / count
+        )
+    else:
+        summary["direction"] = (
+            "lower remaining_ratio and higher erasure_rate indicate more suppression"
+        )
+        summary["mean_remaining_ratio"] = (
+            sum(value["remaining_ratio"] for value in per_prompt.values()) / count
+        )
+        summary["mean_erasure_rate"] = (
+            sum(value["erasure_rate"] for value in per_prompt.values()) / count
+        )
+        summary["denominator_epsilon"] = epsilon
+    return summary

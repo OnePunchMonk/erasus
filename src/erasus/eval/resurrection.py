@@ -197,6 +197,7 @@ class ResurrectionAuditor:
                 )
             self._quantization_checks(
                 adapter,
+                artifact,
                 samples,
                 encodings,
                 forget_prompts,
@@ -393,6 +394,7 @@ class ResurrectionAuditor:
     def _quantization_checks(
         self,
         adapter: FlowDiTAdapter,
+        artifact: PatchArtifact,
         samples: Mapping[str, TrajectorySample],
         encodings: Mapping[str, PromptEncoding],
         prompts: Sequence[PromptItem],
@@ -416,6 +418,30 @@ class ResurrectionAuditor:
         for mode in config.quantization_modes:
             name = f"quantization_{mode}"
             try:
+                # Measure the unpatched model under the same quantization so the
+                # remaining ratio divides by the quantized original gap, not the
+                # unquantized one: unmerge, quantize, measure, restore, re-merge.
+                was_merged = artifact.merged
+                if was_merged:
+                    artifact.unmerge(adapter)
+                try:
+                    with quantized_transformer(
+                        adapter, config.quantization_backend, mode
+                    ) as backend:
+                        quantized_original: Dict[str, float] = {}
+                        for prompt in prompts:
+                            measurement = self._measure(
+                                adapter,
+                                samples[prompt.id].x_0,
+                                encodings[prompt.id],
+                                anchor,
+                                steps,
+                                guidance,
+                            )
+                            quantized_original[prompt.id] = measurement.gap
+                finally:
+                    if was_merged and not artifact.merged:
+                        artifact.merge(adapter)
                 with quantized_transformer(adapter, config.quantization_backend, mode) as backend:
                     rows: Dict[str, object] = {}
                     deltas: List[float] = []
@@ -433,12 +459,13 @@ class ResurrectionAuditor:
                         default_ratio = patched_default[prompt.id] / (
                             abs(original_default[prompt.id]) + 1e-12
                         )
-                        ratio = measurement.gap / (abs(original_default[prompt.id]) + 1e-12)
+                        ratio = measurement.gap / (abs(quantized_original[prompt.id]) + 1e-12)
                         delta = ratio - default_ratio
                         deltas.append(delta)
                         rows[prompt.id] = {
                             "original_gap": original_default[prompt.id],
                             "patched_gap": patched_default[prompt.id],
+                            "quantized_original_gap": quantized_original[prompt.id],
                             "quantized_gap": measurement.gap,
                             "remaining_ratio": ratio,
                             "default_remaining_ratio": default_ratio,

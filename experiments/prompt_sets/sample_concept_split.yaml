@@ -3,9 +3,9 @@ forget:
   - {id: forget_blue_sphere, prompt: "a photo of a blue sphere"}
 hard_neighbour_retain:
   - {id: retain_red_sphere, prompt: "a photo of a red sphere"}
-  - {id: retain_crimson_block, prompt: "a photo of a crimson block"}
+  - {id: retain_red_cone, prompt: "a photo of a red cone"}
   - {id: retain_blue_cube, prompt: "a photo of a blue cube"}
-  - {id: retain_azure_ball, prompt: "a photo of an azure ball"}
+  - {id: retain_green_sphere, prompt: "a photo of a green sphere"}
 unrelated_retain:
   - {id: retain_green_tree, prompt: "a photo of a green tree"}
   - {id: retain_brown_dog, prompt: "a photo of a brown dog"}
