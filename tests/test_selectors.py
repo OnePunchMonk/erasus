@@ -14,6 +14,7 @@ from erasus.selectors import (
     SelectorContext,
 )
 from erasus.selectors.base import normalized_flat_velocity
+from erasus.selectors.sensitivity import _repeat_encoding
 
 
 def _context(prepared) -> SelectorContext:
@@ -21,6 +22,7 @@ def _context(prepared) -> SelectorContext:
         adapter=prepared.adapter,
         samples=prepared.samples,
         encodings=prepared.encodings,
+        anchor_encoding=prepared.anchor_encoding,
         forget_ids=[item.id for item in prepared.pool.forget],
         timesteps=[0.5],
         seed=42,
@@ -58,21 +60,23 @@ def test_boundary_velocity_matches_independent_cosine_calculation(prepared) -> N
     forget_ids = list(context.forget_ids)
     forget_sample = batched_samples(dict(prepared.samples), forget_ids)
     forget_encoding = encoding_for(prepared.encodings, forget_ids)
-    sigma = torch.tensor([0.5])
+    batch_size = forget_sample.x_0.shape[0]
+    anchor_encoding = prepared.anchor_encoding
+    if anchor_encoding.embeddings.shape[0] == 1 and batch_size > 1:
+        anchor_encoding = _repeat_encoding(anchor_encoding, batch_size)
+    sigma = torch.full((batch_size,), 0.5, dtype=torch.float32)
     state = prepared.adapter.flow_state(forget_sample, sigma)
     with torch.no_grad():
+        anchor_velocity = prepared.adapter.predict_velocity(state, sigma, anchor_encoding)
         forget_velocity = prepared.adapter.predict_velocity(state, sigma, forget_encoding)
-        reference = torch.nn.functional.normalize(
-            normalized_flat_velocity(forget_velocity).mean(dim=0, keepdim=True), dim=-1
-        )
+        forget_residuals = normalized_flat_velocity(forget_velocity - anchor_velocity)
         candidate = candidates[0]
-        candidate_sample = prepared.samples[candidate.id]
-        candidate_state = prepared.adapter.flow_state(candidate_sample, sigma)
-        candidate_velocity = prepared.adapter.predict_velocity(
-            candidate_state, sigma, prepared.encodings[candidate.id]
-        )
-        field = normalized_flat_velocity(candidate_velocity)
-        expected = float((1.0 - (field @ reference.transpose(0, 1)).squeeze(1)).mean())
+        encoding = prepared.encodings[candidate.id]
+        if encoding.embeddings.shape[0] == 1 and batch_size > 1:
+            encoding = _repeat_encoding(encoding, batch_size)
+        candidate_velocity = prepared.adapter.predict_velocity(state, sigma, encoding)
+        candidate_residual = normalized_flat_velocity(candidate_velocity - anchor_velocity)
+        expected = float((1.0 - (candidate_residual * forget_residuals).sum(dim=1)).mean())
     actual = selection.metadata["boundary_distances"][candidate.id]
     assert actual == pytest.approx(expected, abs=1e-6)
     assert selection.metadata["per_timestep"][candidate.id] == pytest.approx([expected])

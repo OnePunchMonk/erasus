@@ -25,6 +25,7 @@ class SelectorContext:
     adapter: FlowDiTAdapter
     samples: Mapping[str, TrajectorySample]
     encodings: Mapping[str, PromptEncoding]
+    anchor_encoding: PromptEncoding
     forget_ids: Sequence[str]
     timesteps: Sequence[float]
     seed: int

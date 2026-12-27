@@ -224,7 +224,7 @@ def run_experiment(config: ExperimentConfig, run_dir: Optional[str | Path] = Non
         report.metrics["retention"] = retention_summary(drift)
         if original_external is not None and patched_external is not None:
             external_summary = erasure_summary(
-                original_external, patched_external, "external_concept_score"
+                original_external, patched_external, "external_concept_score", signed=True
             )
             report.metrics["external_erasure"] = external_summary
             report.checks.append(
@@ -554,6 +554,7 @@ def _select(
         adapter=prepared.adapter,
         samples=prepared.samples,
         encodings=prepared.encodings,
+        anchor_encoding=prepared.anchor_encoding,
         forget_ids=forget_ids,
         timesteps=config.sensitivity.timesteps,
         seed=config.seed,
